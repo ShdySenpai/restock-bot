@@ -134,14 +134,32 @@ def save_state(state):
 
 
 # Google Form answers land in a sheet with question titles as column headers.
-# Each field is found by a keyword in its column title, so the exact wording doesn't matter.
+# Each field is found by keywords in its column title. The order matters: the link
+# and "your name" columns are found first so "Product link" or "Your name" can't be
+# mistaken for the product name. If the titles still don't match, the bot looks at
+# the answers themselves (for example, the column that's full of links).
 SHEET_COLUMNS = {
-    "name": ("product name", "name of", "product", "item", "name"),
-    "url": ("link", "url"),
-    "msrp": ("msrp", "retail"),
-    "max_price": ("max", "budget"),
-    "added_by": ("your name", "added by", "who"),
+    "url": ("product link", "link", "url", "website", "web site", "web page", "webpage",
+            "http", "where to buy", "where can"),
+    "msrp": ("msrp", "retail", "original price", "list price", "sticker"),
+    "max_price": ("max", "budget", "most you", "willing to pay", "price limit", "limit",
+                  "highest", "pay up to", "spend"),
+    "added_by": ("your name", "added by", "requested by", "submitted by", "who",
+                 "discord", "nickname", "username"),
+    "name": ("product name", "item name", "name of", "product", "item", "what",
+             "title", "card", "set", "name"),
 }
+SKIP_COLUMNS = ("timestamp", "email address")
+URL_IN_TEXT = re.compile(r"(https?://\S+|www\.\S+|\b[\w-]+(?:\.[\w-]+)*\.(?:com|net|org|co|us|ca|shop|store|io)\b\S*)", re.I)
+
+
+def find_link(text):
+    """The first link in an answer, with https:// added if it was left off."""
+    m = URL_IN_TEXT.search(text or "")
+    if not m:
+        return text.strip()
+    link = m.group(1).rstrip(".,;)]>\"'")
+    return link if link.lower().startswith("http") else "https://" + link
 
 
 def read_sheet():
@@ -153,30 +171,73 @@ def read_sheet():
         r = requests.get(url, timeout=20)
         r.raise_for_status()
         r.encoding = "utf-8"
-        rows = list(csv.reader(io.StringIO(r.text)))
+        text = r.text
     except Exception as e:  # noqa: BLE001
         return None, f"couldn't download the Google Sheet: {e}"
+    if text.lstrip()[:1] == "<":
+        return None, ("the SHEET_CSV_URL link opens a web page, not a CSV file. In the Sheet: "
+                      "File → Share → Publish to web → pick 'Form Responses 1' and "
+                      "'Comma-separated values (.csv)', then update the SHEET_CSV_URL secret")
+    rows = list(csv.reader(io.StringIO(text)))
     if not rows:
         return [], None
 
-    headers = [h.strip().lower() for h in rows[0]]
+    raw_headers = rows[0]
+    headers = [h.strip().lower() for h in raw_headers]
+    data_rows = [row for row in rows[1:] if any(cell.strip() for cell in row)]
+    skip = {i for i, h in enumerate(headers) if any(s in h for s in SKIP_COLUMNS)}
     columns = {}
+
+    def free(i):
+        return i not in skip and i not in columns.values()
+
+    # 1) Match by the question titles.
     for field, keywords in SHEET_COLUMNS.items():
         for keyword in keywords:  # first keyword wins, and a column is only used once
-            match = next((i for i, h in enumerate(headers)
-                          if keyword in h and i not in columns.values()), None)
+            match = next((i for i, h in enumerate(headers) if keyword in h and free(i)), None)
             if match is not None:
                 columns[field] = match
                 break
-    if "name" not in columns or "url" not in columns:
-        return None, "the Google Sheet needs a product name column and a link column"
+
+    def values(i):
+        return [row[i].strip() for row in data_rows if i < len(row) and row[i].strip()]
+
+    # 2) No title looked like a link? Use the column whose answers are mostly links.
+    if "url" not in columns:
+        best, best_score = None, 0.0
+        for i in range(len(headers)):
+            vals = values(i) if free(i) else []
+            if vals:
+                score = sum(bool(URL_IN_TEXT.search(v)) for v in vals) / len(vals)
+                if score > best_score:
+                    best, best_score = i, score
+        if best is not None and best_score >= 0.5:
+            columns["url"] = best
+
+    # 3) No title looked like a product name? Use the first text column that isn't
+    #    a link, a price or the timestamp.
+    if "name" not in columns:
+        for i in range(len(headers)):
+            vals = values(i) if free(i) else []
+            if vals and not all(re.fullmatch(r"[$\s\d.,]+", v) for v in vals) \
+                    and not any(URL_IN_TEXT.match(v) for v in vals):
+                columns["name"] = i
+                break
+
+    if "url" not in columns or ("name" not in columns and data_rows):
+        missing = " and ".join(f for f, k in (("a product name", "name"), ("a link", "url"))
+                               if k not in columns)
+        return None, (f"couldn't tell which Google Sheet column has {missing}. "
+                      f"Columns found: {', '.join(h.strip() for h in raw_headers) or '(none)'}")
 
     items = []
-    for row in rows[1:]:
+    for row in data_rows:
         get = lambda f: row[columns[f]].strip() if f in columns and columns[f] < len(row) else ""  # noqa: E731
-        if not get("name") and not get("url"):
+        link = find_link(get("url"))
+        name = get("name") or link
+        if not name and not link:
             continue  # blank row
-        item = {"name": get("name"), "url": get("url"), "source": "Google Form"}
+        item = {"name": name, "url": link, "source": "Google Form"}
         for field in ("msrp", "max_price", "added_by"):
             if get(field):
                 item[field] = get(field)
