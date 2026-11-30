@@ -504,6 +504,47 @@ CLICK_READY_SCRIPT = r"""
   (b.innerText || '').trim().toLowerCase().startsWith(word))
 """
 
+def shopify_status(item):
+    """Shopify stores publish each product's stock at <product link>.js.
+
+    Returns ('in_stock' | 'out_of_stock', price), or None if the link isn't a Shopify
+    product, so the normal page check runs instead.
+    """
+    if item.get("in_stock_phrases") or item.get("out_of_stock_phrases"):
+        return None  # custom phrases for this item always win
+    full = str(item["url"]).strip()
+    base = full.split("#")[0].split("?")[0].rstrip("/")
+    if "/products/" not in base:
+        return None
+    try:
+        r = requests.get(base + ".js", timeout=20,
+                         headers={"User-Agent": USER_AGENT, "Accept": "application/json"})
+        if r.status_code != 200 or "json" not in r.headers.get("content-type", "").lower():
+            return None
+        data = r.json()
+    except Exception:  # noqa: BLE001
+        return None
+    if not isinstance(data, dict) or "available" not in data:
+        return None
+
+    variants = [v for v in data.get("variants") or [] if isinstance(v, dict)]
+    wanted = re.search(r"[?&]variant=(\d+)", full)
+    if wanted:  # the link points at one size/version, so only that one counts
+        picked = [v for v in variants if str(v.get("id")) == wanted.group(1)]
+        variants = picked or variants
+        available = any(v.get("available") for v in variants)
+    else:
+        available = bool(data.get("available"))
+
+    pool = [v for v in variants if v.get("available")] if available else variants
+    cents = [v.get("price") for v in pool if isinstance(v.get("price"), (int, float))]
+    if not cents and isinstance(data.get("price"), (int, float)):
+        cents = [data["price"]]
+    price = min(cents) / 100 if cents else None
+    if DEBUG:
+        log(f"  [debug] Shopify data: available={available} price={price}")
+    return ("in_stock" if available else "out_of_stock"), price
+
 
 def check_item(page, item, number=0):
     if store_name(item["url"]) == "Best Buy":
