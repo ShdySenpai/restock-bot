@@ -9,7 +9,7 @@
     },
     "https://forgeandfiregaming.com/one-piece/the-dominance-of-god-booster-box/": {
       "buyable": true,
-      "fails": 1,
+      "fails": 2,
       "name": "OP-18 Booster Box",
       "price": 169.95,
       "status": "unknown"
