@@ -8,12 +8,12 @@
       "status": "unknown"
     },
     "https://forgeandfiregaming.com/one-piece/the-dominance-of-god-booster-box/": {
-      "buyable": false,
-      "changed": "2026-12-21T19:33:53Z",
+      "buyable": true,
+      "changed": "2026-12-24T07:50:57Z",
       "fails": 0,
       "name": "OP-18 Booster Box",
-      "price": 169.95,
-      "status": "out_of_stock"
+      "price": 159.95,
+      "status": "in_stock"
     },
     "https://www.bestbuy.com/product/nintendo-switch-2-pro-controller-black/J7GSL57TYS": {
       "buyable": null,
